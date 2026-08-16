@@ -12,6 +12,7 @@ import {
   reverseGeocode,
   GeoapifyAddress 
 } from '../services/geoapifyService';
+import { apiPost } from '../config/api';
 
 interface YourRouteProps {
   onRouteComplete?: (pickup: string, destination: string, stops: string[]) => void;
@@ -141,8 +142,8 @@ export const YourRoute: React.FC<YourRouteProps> = ({ onRouteComplete }) => {
         setActiveField('destination');
         setSearchQuery(prefilledDestination || '');
       } else if (highlightAddStop) {
-        setStops(['']);
-        setActiveField(0);
+        setStops(prev => [...prev, '']);
+        setActiveField(Array.isArray(prefilledStops) ? prefilledStops.length : 0);
         setSearchQuery('');
       } else {
         setActiveField('destination');
@@ -279,6 +280,40 @@ export const YourRoute: React.FC<YourRouteProps> = ({ onRouteComplete }) => {
         setSearchQuery(newStops[nextField] || '');
       }
     } else if (checkFieldsFilled() && serviceType === 'ride') {
+      const returnToDriverComing = location.state?.returnTo === 'driver-coming';
+      if (returnToDriverComing) {
+        const newStop = newStops[newStops.length - 1];
+        const newStopCoord = newStopCoords[newStopCoords.length - 1];
+        if (!newStop || !newStopCoord || !location.state?.returnOrderId) return;
+
+        void apiPost<{ success: boolean; data: { stops: any[]; distanceKm: number; durationMinutes: number; encodedPolyline: string; fare: number } }>('/updateOrderStops', {
+          orderId: location.state.returnOrderId,
+          action: 'add',
+          stop: { address: newStop, lat: newStopCoord.lat, lng: newStopCoord.lng },
+          currentLat: location.state.currentLat,
+          currentLng: location.state.currentLng
+        }).then((response) => {
+          const data = response?.data;
+          navigate('/driver-coming', {
+            state: {
+              orderId: location.state.returnOrderId,
+              orderType: location.state.orderType || 'ride',
+              orderData: {
+                ...location.state.orderData,
+                stops: data?.stops || newStops,
+                distanceKm: data?.distanceKm,
+                durationMinutes: data?.durationMinutes,
+                encodedPolyline: data?.encodedPolyline,
+                polyline: data?.encodedPolyline,
+                total: data?.fare,
+                fee: data?.fare
+              }
+            }
+          });
+        }).catch((error) => console.error('Error adding stop:', error));
+        return;
+      }
+
       onRouteComplete?.(newPickup, newDestination, newStops);
       navigate('/select-ride', {
         state: {

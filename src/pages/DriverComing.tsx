@@ -16,6 +16,7 @@ import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { listenToDriverLocation } from '../services/trackingService';
 import { trimPolylineFromPosition } from '../utils/polylineUtils';
 import { soundManager } from '../utils/notificationSound';
+import { apiPost } from '../config/api';
 import { 
   subscribeToOrder, 
   cancelOrder, 
@@ -119,6 +120,8 @@ export const DriverComing: React.FC<DriverComingProps> = ({
   const [foodOrderDetails, setFoodOrderDetails] = useState<any>(null);
   const [serviceRequestDetails, setServiceRequestDetails] = useState<any>(null);
   const [firestoreRideData, setFirestoreRideData] = useState<any>(null);
+  const [routeStops, setRouteStops] = useState<any[]>(() => (orderData.stops || stops || []));
+  const [currentTotal, setCurrentTotal] = useState<number | undefined>(orderData.total);
   const gpsListenerRef = useRef<(() => void) | null>(null);
   const orderListenerRef = useRef<(() => void) | null>(null);
   // Guards setting driver info exactly once without putting driverInfo in the
@@ -149,11 +152,11 @@ export const DriverComing: React.FC<DriverComingProps> = ({
       ? orderData.deliveryMode?.label 
       : (orderData.rideName || carType);
   
-  const finalPrice = isService 
-    ? orderData.pricing?.basePrice 
-    : isFood 
-      ? orderData.totalPrice 
-    : (orderData.estimatedPrice || price);
+  const finalPrice = isService || isRide
+    ? (currentTotal ?? orderData.total)
+    : isFood
+      ? orderData.totalPrice
+      : orderData.total;
   
   // Run once on mount to seed the polyline/ETA from the initial orderData so the
   // driver-to-pickup route draws immediately, before subscribeToOrder fires.
@@ -189,6 +192,7 @@ export const DriverComing: React.FC<DriverComingProps> = ({
       if (!order) return;
 
       setFirestoreRideData(order);
+      if (Array.isArray((order as any).stops)) setRouteStops((order as any).stops);
       const newStatus = order.status;
       setRideStatus(newStatus);
 
@@ -402,6 +406,55 @@ export const DriverComing: React.FC<DriverComingProps> = ({
   // Driver location state for live tracking
   const [driverLocation, setDriverLocation] = useState<{ lat: number; lng: number } | null>(null);
 
+  const applyStopUpdate = (data: any) => {
+    if (!data) return;
+    setRouteStops(Array.isArray(data.stops) ? data.stops : []);
+    setCurrentTotal(data.fare);
+    if (data.encodedPolyline) {
+      fullPolylineRef.current = data.encodedPolyline;
+      setActiveTripPolyline(data.encodedPolyline);
+      setTrimmedPolyline(data.encodedPolyline);
+      setShowRouteOverlay(true);
+    }
+    if (typeof data.durationMinutes === 'number') {
+      setStatusText(`${data.durationMinutes} min${data.durationMinutes !== 1 ? 's' : ''}`);
+    }
+  };
+
+  const handleRemoveStop = async (index: number) => {
+    if (!orderId) return;
+    try {
+      const response = await apiPost<any>('/updateOrderStops', {
+        orderId,
+        action: 'remove',
+        stopIndex: index,
+        currentLat: driverLocation?.lat,
+        currentLng: driverLocation?.lng
+      });
+      applyStopUpdate(response?.data);
+    } catch (error) {
+      console.error('Error removing stop:', error);
+    }
+  };
+
+  const handleAddStop = () => {
+    navigate('/your-route', {
+      state: {
+        returnTo: 'driver-coming',
+        returnOrderId: orderId,
+        orderType,
+        orderData: { ...orderData, stops: routeStops, total: currentTotal },
+        prefilledPickup: finalPickup,
+        prefilledDestination: finalDestination,
+        prefilledStops: routeStops,
+        prefilledStopCoords: routeStops.map((stop: any) => stop?.lat && stop?.lng ? { lat: stop.lat, lng: stop.lng } : null),
+        currentLat: driverLocation?.lat,
+        currentLng: driverLocation?.lng,
+        highlightAddStop: true
+      }
+    });
+  };
+
   // Update driver location when it comes from GPS listener
   useEffect(() => {
     if (driverInfo?.location) {
@@ -420,7 +473,7 @@ export const DriverComing: React.FC<DriverComingProps> = ({
     const markers: MapMarker[] = [];
 
     // Add stop markers
-    const stops = finalStops || [];
+    const stops = routeStops || [];
     stops.forEach((stop: any, index: number) => {
       if (stop.lat && stop.lng) {
         markers.push({
@@ -673,18 +726,31 @@ export const DriverComing: React.FC<DriverComingProps> = ({
                         <Edit className="text-gray-400 dark:text-gray-500" size={16} />
                       </div>
 
-                      {finalStops.map((stop: string, index: number) => (
+                      {routeStops.map((stop: any, index: number) => (
                         <div key={index} className="flex items-center space-x-3 ml-6">
                           <div className="w-3 h-3 bg-purple-500 rounded-full"></div>
-                          <span className="flex-1 text-gray-700 dark:text-gray-300">{stop}</span>
-                          <Edit className="text-gray-400 dark:text-gray-500" size={16} />
+                          <span className="flex-1 text-gray-700 dark:text-gray-300">{typeof stop === 'string' ? stop : (stop?.address || '')}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveStop(index)}
+                            aria-label={`Remove stop ${index + 1}`}
+                            className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-gray-700"
+                          >
+                            <X className="text-gray-500" size={16} />
+                          </button>
                         </div>
                       ))}
 
-                      <div className="flex items-center space-x-3 ml-6">
-                        <Plus className="text-[#5B2EFF]" size={16} />
-                        <span className="text-[#5B2EFF] font-medium">Add stop</span>
-                      </div>
+                      {routeStops.length < 3 && (
+                        <button
+                          type="button"
+                          onClick={handleAddStop}
+                          className="flex items-center space-x-3 ml-6"
+                        >
+                          <Plus className="text-[#5B2EFF]" size={16} />
+                          <span className="text-[#5B2EFF] font-medium">Add stop</span>
+                        </button>
+                      )}
 
                       <div className="flex items-center space-x-3">
                         <MapPin className="text-[#5B2EFF]" size={12} />
